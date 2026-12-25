@@ -553,6 +553,10 @@ static void IRAM_ATTR i2s_isr(void* arg)
     I2S0.int_clr.val = I2S0.int_raw.val;
     bool need_yield = false;
     signal_dma_buf_received(&need_yield);
+    if (s_state->config.pixel_format != PIXFORMAT_JPEG
+     && s_state->dma_received_count == s_state->height * s_state->dma_per_line) {
+        i2s_stop(&need_yield);
+    }
     if (need_yield) {
         portYIELD_FROM_ISR();
     }
@@ -565,14 +569,32 @@ static void IRAM_ATTR vsync_isr(void* arg)
     bool need_yield = false;
     //if vsync is low and we have received some data, frame is done
     if (_gpio_get_level(s_state->config.pin_vsync) == 0) {
-        if(s_state->dma_received_count > 0) {
-            signal_dma_buf_received(&need_yield);
-            //ets_printf("end_vsync\n");
-            if(s_state->dma_filtered_count > 1 || s_state->fb->bad || s_state->config.fb_count > 1) {
+        bool restart_i2s = false;
+        if (s_state->config.pixel_format != PIXFORMAT_JPEG) {
+            if (s_state->dma_received_count > 0) {
+                if (s_state->config.fb_count == 1) {
+                    if (s_state->fb->bad) {
+                        i2s_stop_bus();
+                    }
+                    s_state->dma_received_count = 0;
+                } else {
+                    restart_i2s = true;
+                }
                 i2s_stop(&need_yield);
+            } else {
+                restart_i2s = true;
             }
+        } else {
+            if(s_state->dma_received_count > 0) {
+                signal_dma_buf_received(&need_yield);
+                //ets_printf("end_vsync\n");
+                if(s_state->dma_filtered_count > 1 || s_state->fb->bad || s_state->config.fb_count > 1) {
+                    i2s_stop(&need_yield);
+                }
+            }
+            restart_i2s = (s_state->config.fb_count > 1 || s_state->dma_filtered_count < 2);
         }
-        if(s_state->config.fb_count > 1 || s_state->dma_filtered_count < 2) {
+        if(restart_i2s) {
             I2S0.conf.rx_start = 0;
             I2S0.in_link.start = 0;
             I2S0.int_clr.val = I2S0.int_raw.val;
@@ -665,7 +687,13 @@ static void IRAM_ATTR dma_finish_frame()
             }
         } else {
             s_state->fb->len = s_state->dma_filtered_count * buf_len;
-            if(s_state->fb->len) {
+            if(s_state->config.pixel_format != PIXFORMAT_JPEG && s_state->fb->len != s_state->fb_size) {
+                s_state->fb->len = 0;
+                *((uint32_t *)s_state->fb->buf) = 0;
+                if(s_state->config.fb_count == 1) {
+                    i2s_start_bus();
+                }
+            } else if(s_state->fb->len) {
                 //find the end marker for JPEG. Data after that can be discarded
                 if(s_state->fb->format == PIXFORMAT_JPEG){
                     uint8_t * dptr = &s_state->fb->buf[s_state->fb->len - 1];
@@ -1132,6 +1160,9 @@ esp_err_t camera_init(const camera_config_t* config)
         s_state->in_bytes_per_pixel = 2;
         s_state->fb_bytes_per_pixel = 2;
         s_state->fb_size = (s_state->width * s_state->height * s_state->fb_bytes_per_pixel) / compression_ratio_bound;
+        if (s_state->fb_size < 2048) {
+            s_state->fb_size = 2048;
+        }
         s_state->dma_filter = &dma_filter_jpeg;
         s_state->sampling_mode = SM_0A00_0B00;
     } else {

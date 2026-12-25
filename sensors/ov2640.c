@@ -118,6 +118,13 @@ static int set_pixformat(sensor_t *sensor, pixformat_t pixformat)
     case PIXFORMAT_YUV422:
     case PIXFORMAT_GRAYSCALE:
         WRITE_REGS_OR_RETURN(ov2640_settings_yuv422);
+        if (pixformat == PIXFORMAT_YUV422 &&
+            sensor->xclk_freq_hz == 10000000 &&
+            sensor->status.framesize <= FRAMESIZE_CIF) {
+            WRITE_REG_OR_RETURN(BANK_DSP, RESET, RESET_DVP);
+            WRITE_REG_OR_RETURN(BANK_DSP, R_DVP_SP, 0x04);
+            WRITE_REG_OR_RETURN(BANK_DSP, RESET, 0x00);
+        }
         break;
     case PIXFORMAT_JPEG:
         WRITE_REGS_OR_RETURN(ov2640_settings_jpeg3);
@@ -241,7 +248,9 @@ static int set_framesize(sensor_t *sensor, framesize_t framesize)
 
     WRITE_REG_OR_RETURN(BANK_DSP, R_BYPASS, R_BYPASS_DSP_BYPAS);
     WRITE_REGS_OR_RETURN(regs);
-    if (sensor->xclk_freq_hz == 10000000) {
+    if (sensor->xclk_freq_hz == 10000000 &&
+        (sensor->pixformat == PIXFORMAT_JPEG ||
+         (sensor->pixformat == PIXFORMAT_YUV422 && framesize <= FRAMESIZE_CIF))) {
         if (framesize <= FRAMESIZE_CIF) {
             WRITE_REG_OR_RETURN(BANK_SENSOR, CLKRC, CLKRC_2X_CIF);
         } else if (framesize <= FRAMESIZE_SVGA) {
